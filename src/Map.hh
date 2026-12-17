@@ -772,6 +772,8 @@ public:
       FULL_EXP_GIVEN_MASK = 0x00F0,
       ALL_HITS_MASK_FIRST = 0x0100,
       ALL_HITS_MASK = 0x0F00,
+      FREEZE_COUNTED = 0x1000,
+      FIRE_HIT_COUNTED = 0x2000,
     };
     size_t e_id = 0;
     size_t set_id = 0;
@@ -843,6 +845,20 @@ public:
     }
     inline void set_last_hit_by_client_id(uint8_t client_id) {
       this->server_flags = (this->server_flags & (~Flag::LAST_HIT_MASK)) | (Flag::ALL_HITS_MASK_FIRST << client_id) | (client_id & 3);
+    }
+    inline bool check_and_set_freeze_counted() {
+      if (this->server_flags & Flag::FREEZE_COUNTED) {
+        return false;
+      }
+      this->server_flags |= Flag::FREEZE_COUNTED;
+      return true;
+    }
+    inline bool check_and_set_fire_hit_counted() {
+      if (this->server_flags & Flag::FIRE_HIT_COUNTED) {
+        return false;
+      }
+      this->server_flags |= Flag::FIRE_HIT_COUNTED;
+      return true;
     }
   };
 

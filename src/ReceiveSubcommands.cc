@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include <memory>
+#include <type_traits>
 #include <phosg/Random.hh>
 #include <phosg/Strings.hh>
 #include <phosg/Vector.hh>
@@ -422,6 +423,59 @@ void forward_subcommand_with_entity_id_transcode_t(std::shared_ptr<Client> c, Su
   }
 }
 
+static void record_enemy_freeze(
+    const std::shared_ptr<Client>& c, const std::shared_ptr<MapState::EnemyState>& ene_st) {
+  auto target = ene_st->alias_target_ene_st ? ene_st->alias_target_ene_st : ene_st;
+  if (target->check_and_set_freeze_counted()) {
+    c->enemy_freeze_count++;
+  }
+}
+
+static void record_enemy_fire_hit(
+    const std::shared_ptr<Client>& c, const std::shared_ptr<MapState::EnemyState>& ene_st) {
+  auto target = ene_st->alias_target_ene_st ? ene_st->alias_target_ene_st : ene_st;
+  if (target->check_and_set_fire_hit_counted()) {
+    c->enemy_fire_hit_count++;
+  }
+}
+
+static bool client_has_fire_weapon_equipped(const std::shared_ptr<Client>& c) {
+  try {
+    auto p = c->character_file(false);
+    if (!p) {
+      return false;
+    }
+    const auto& inventory = p->inventory;
+    if (!inventory.has_equipped_item(EquipSlot::WEAPON)) {
+      return false;
+    }
+    const auto& weapon = inventory.items[inventory.find_equipped_item(EquipSlot::WEAPON)].data;
+    if (weapon.data1[0] != 0x00) {
+      return false;
+    }
+    if (weapon.is_s_rank_weapon()) {
+      // S-Rank special 0x05 is Burning.
+      return weapon.data1[2] == 0x05;
+    }
+    auto s = c->require_server_state();
+    auto item_parameter_table = s->data->item_parameter_table(c->version());
+    uint8_t special_id = 0;
+    if (((weapon.data1[1] < 0x0A) && (weapon.data1[2] < 0x05)) ||
+        ((weapon.data1[1] < 0x0D) && (weapon.data1[2] < 0x04))) {
+      special_id = weapon.data1[4] & 0x3F;
+    } else {
+      special_id = item_parameter_table->get_weapon(weapon.data1[1], weapon.data1[2]).special;
+    }
+    if (!special_id) {
+      return false;
+    }
+    // Weapon special type 9 is Heat / Fire / Flame / Burning.
+    return item_parameter_table->get_special(special_id).type == 9;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
 template <typename HeaderT>
 void forward_subcommand_with_entity_targets_transcode_and_track_hits_t(
     std::shared_ptr<Client> c, SubcommandMessage& msg) {
@@ -446,7 +500,7 @@ void forward_subcommand_with_entity_targets_transcode_and_track_hits_t(
   }
 
   struct TargetResolution {
-    std::shared_ptr<const MapState::EnemyState> ene_st;
+    std::shared_ptr<MapState::EnemyState> ene_st;
     std::shared_ptr<const MapState::ObjectState> obj_st;
     uint16_t entity_id;
   };
@@ -464,6 +518,21 @@ void forward_subcommand_with_entity_targets_transcode_and_track_hits_t(
       }
     } else if ((res.entity_id >= 0x4000) && (res.entity_id < 0xFFFF)) {
       res.obj_st = l->map_state->object_state_for_index(c->version(), res.entity_id - 0x4000);
+    }
+  }
+
+  bool track_fire_hit = false;
+  if constexpr (std::is_same_v<HeaderT, G_CastTechnique_Header_6x47>) {
+    // Technique numbers 0..2 are Foie, Gifoie, and Rafoie.
+    track_fire_hit = (header.technique_number <= 2);
+  } else if constexpr (std::is_same_v<HeaderT, G_AttackFinished_Header_6x46>) {
+    track_fire_hit = client_has_fire_weapon_equipped(c);
+  }
+  if (track_fire_hit) {
+    for (const auto& res : resolutions) {
+      if (res.ene_st) {
+        record_enemy_fire_hit(c, res.ene_st);
+      }
     }
   }
 
@@ -3522,6 +3591,9 @@ static void on_update_enemy_state(std::shared_ptr<Client> c, SubcommandMessage& 
   if (should_track_hit) {
     ene_st->set_last_hit_by_client_id(c->lobby_client_id);
   }
+  if ((src_flags & 0x00000020) && !(ene_st->game_flags & 0x00000020)) {
+    record_enemy_freeze(c, ene_st);
+  }
   ene_st->game_flags = src_flags;
   ene_st->total_damage = cmd.total_damage;
   l->log.info_f("E-{:03X} updated to damage={} game_flags={:08X}; last hit {}",
@@ -3616,6 +3688,9 @@ static void on_set_enemy_status_effect_flags_ultimate(std::shared_ptr<Client> c,
   }
 
   auto ene_st = l->map_state->enemy_state_for_index(c->version(), cmd.header.entity_id - 0x1000);
+  if ((cmd.status_effect_flags & 0x00000020) && !(ene_st->game_flags & 0x00000020)) {
+    record_enemy_freeze(c, ene_st);
+  }
   if (!(ene_st->game_flags & cmd.status_effect_flags)) {
     ene_st->game_flags |= cmd.status_effect_flags;
     l->log.info_f("E-{:03X} updated to game_flags={:08X}", ene_st->e_id, ene_st->game_flags);

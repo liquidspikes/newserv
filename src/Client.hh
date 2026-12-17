@@ -170,6 +170,8 @@ public:
   // zero on each connection, and only ever increase while the client is connected.
   uint64_t enemy_kill_count = 0;
   uint64_t rare_enemy_kill_count = 0;
+  uint64_t enemy_freeze_count = 0;
+  uint64_t enemy_fire_hit_count = 0;
   std::string last_rare_enemy_killed;
   // The same kills by episode, difficulty, game mode and enemy type, reported in /y/clients as KillCounts. A boss
   // counts once per fight, by its main form (see on_enemy_exp_request_bb).
