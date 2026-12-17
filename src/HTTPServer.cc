@@ -198,6 +198,8 @@ HTTPServer::HTTPServer(std::shared_ptr<ServerState> state)
     }
     client_json.emplace("EnemyKillCount", c->enemy_kill_count);
     client_json.emplace("RareEnemyKillCount", c->rare_enemy_kill_count);
+    client_json.emplace("EnemyFreezeCount", c->enemy_freeze_count);
+    client_json.emplace("EnemyFireHitCount", c->enemy_fire_hit_count);
     client_json.emplace("LastRareEnemyKilled",
         c->last_rare_enemy_killed.empty() ? phosg::JSON(nullptr) : phosg::JSON(c->last_rare_enemy_killed));
     auto kill_counts_json = phosg::JSON::list();
