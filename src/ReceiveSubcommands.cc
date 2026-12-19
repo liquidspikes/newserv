@@ -2342,6 +2342,115 @@ static void on_box_or_enemy_item_drop(std::shared_ptr<Client> c, SubcommandMessa
   }
 }
 
+// BEGIN AUTO-BANK
+AutoBankSettings auto_bank_settings;
+
+// Returns an empty string if the item should go to the bank; otherwise, the reason it stays a normal pick-up. This
+// function changes nothing, and its last step checks that the bank can take the item.
+static std::string auto_bank_refusal_reason(
+    std::shared_ptr<Client> c,
+    std::shared_ptr<Lobby> l,
+    std::shared_ptr<PSOBBCharacterFile> p,
+    const ItemData& item,
+    const ItemData::StackLimits& limits,
+    bool is_request) {
+  const auto& st = auto_bank_settings;
+  if (!st.enabled) {
+    return "disabled";
+  }
+  if ((c->version() != Version::BB_V4) || !is_request) {
+    return "not-bb";
+  }
+  if (!c->login || !c->login->account || !c->login->account->check_user_flag(Account::UserFlag::AUTO_BANK)) {
+    return "switch-off";
+  }
+  if (!c->login->bb_license) {
+    return "not-logged-in";
+  }
+  if (!p) {
+    return "not-loaded";
+  }
+  if (c->check_flag(Client::Flag::LOADING) || c->check_flag(Client::Flag::LOADING_QUEST) ||
+      c->check_flag(Client::Flag::LOADING_RUNNING_JOINABLE_QUEST) ||
+      c->check_flag(Client::Flag::LOADING_TOURNAMENT)) {
+    return "loading";
+  }
+  if (c->check_flag(Client::Flag::AT_BANK_COUNTER)) {
+    return "at-bank-counter";
+  }
+  if (c->has_overlay()) {
+    return "battle-or-challenge";
+  }
+  bool in_quest = l->quest || l->check_flag(Lobby::Flag::QUEST_IN_PROGRESS) ||
+      l->check_flag(Lobby::Flag::JOINABLE_QUEST_IN_PROGRESS);
+  if (in_quest && !st.in_quests) {
+    return "quest";
+  }
+  if (c->bb_character_index < 0) {
+    return "other-bank";
+  }
+  if (st.own_bank_only && (c->bb_bank_character_index != c->bb_character_index)) {
+    return "other-bank";
+  }
+  if (p->inventory.num_items < st.threshold) {
+    return "under-threshold";
+  }
+
+  bool is_meseta = (item.data1[0] == 0x04);
+  size_t max_stack = is_meseta ? 0 : item.max_stack_size(limits);
+  if (is_meseta) {
+    if (!st.meseta_to_bank) {
+      return "meseta";
+    }
+  } else if (max_stack > 1) {
+    uint32_t pi = item.primary_identifier();
+    for (size_t y = 0; y < p->inventory.num_items; y++) {
+      if (p->inventory.items[y].data.primary_identifier() == pi) {
+        bool fits = (static_cast<size_t>(p->inventory.items[y].data.data1[5]) + item.data1[5]) <= max_stack;
+        if (fits && st.stack_joins_stay) {
+          return "joins-stack";
+        }
+        if (!fits && !st.full_stack_to_bank) {
+          return "inventory-stack-full";
+        }
+        break;
+      }
+    }
+  }
+
+  // Check that PlayerBank::add_item will accept the item
+  auto bank = c->bank_file();
+  if (is_meseta) {
+    if (static_cast<uint64_t>(bank->meseta) + item.data2d > bank->max_meseta) {
+      return std::format("bank-meseta-cap {}/{}", bank->meseta, bank->max_meseta);
+    }
+    return "";
+  }
+  if (max_stack > 1) {
+    uint32_t pi = item.primary_identifier();
+    for (const auto& bank_item : bank->items) {
+      if (bank_item.data.primary_identifier() == pi) {
+        if (static_cast<size_t>(bank_item.data.data1[5]) + item.data1[5] > max_stack) {
+          return std::format("bank-stack-full {}/{}", static_cast<unsigned>(bank_item.data.data1[5]), max_stack);
+        }
+        return "";
+      }
+    }
+  }
+  if (bank->items.size() >= bank->max_items) {
+    return std::format("bank-full {}/{}", bank->items.size(), bank->max_items);
+  }
+  return "";
+}
+
+static void send_auto_bank_text(std::shared_ptr<Client> c, std::shared_ptr<ServerState> s, const ItemData& item) {
+  if (auto_bank_settings.text_line) {
+    send_text_message(c, std::format("$C6{}$C7 was sent to your bank.\n(Auto-bank: inventory holds {}+ items)",
+        s->data->describe_item(c->version(), item), auto_bank_settings.threshold));
+  }
+}
+// END AUTO-BANK
+
 static asio::awaitable<void> on_pick_up_item_generic(
     std::shared_ptr<Client> c, uint16_t client_id, uint16_t floor, uint32_t item_id, bool is_request) {
   auto l = c->require_lobby();
@@ -2378,21 +2487,46 @@ static asio::awaitable<void> on_pick_up_item_generic(
       co_return;
     }
 
+    // BEGIN AUTO-BANK
+    // The item is already off the floor here. There must be no co_await between that and the end of this block, and no
+    // exception may leave it, or the item would be lost.
+    bool auto_banked = false;
     try {
-      p->add_item(fi->data, *s->data->item_stack_limits(c->version()));
-    } catch (const std::out_of_range&) {
-      // Inventory is full; put the item back where it was
-      l->log.warning_f("Player {} requests to pick up {:08X}, but their inventory is full; dropping command",
-          client_id, item_id);
-      l->add_item(floor, fi);
-      co_return;
+      const auto& limits = *s->data->item_stack_limits(c->version());
+      std::string refusal = auto_bank_refusal_reason(c, l, p, fi->data, limits, is_request);
+      if (refusal.empty()) {
+        c->bank_file()->add_item(fi->data, limits);
+        auto_banked = true;
+      } else if ((refusal != "disabled") && (refusal != "not-bb") && (refusal != "switch-off")) {
+        l->log.info_f("[AutoBank] Player {} pick-up {:08X} stays a normal pick-up: {}", client_id, item_id, refusal);
+      }
+    } catch (const std::exception& e) {
+      l->log.warning_f("[AutoBank] Player {} could not bank {:08X} ({}); normal pick-up instead",
+          client_id, item_id, e.what());
     }
 
-    if (l->log.should_log(phosg::LogLevel::L_INFO)) {
-      auto s = c->require_server_state();
-      auto name = s->data->describe_item(c->version(), fi->data);
-      l->log.info_f("Player {} picked up {:08X} ({})", client_id, item_id, name);
-      c->print_inventory();
+    if (auto_banked) {
+      l->log.info_f("[AutoBank] Player {} picked up {:08X} ({}) -> bank; inventory {} items, bank {} items",
+          client_id, item_id, s->data->describe_item(c->version(), fi->data), p->inventory.num_items,
+          c->bank_file()->items.size());
+    } else {
+      // END AUTO-BANK (the rest of this branch is the original code)
+      try {
+        p->add_item(fi->data, *s->data->item_stack_limits(c->version()));
+      } catch (const std::out_of_range&) {
+        // Inventory is full; put the item back where it was
+        l->log.warning_f("Player {} requests to pick up {:08X}, but their inventory is full; dropping command",
+            client_id, item_id);
+        l->add_item(floor, fi);
+        co_return;
+      }
+
+      if (l->log.should_log(phosg::LogLevel::L_INFO)) {
+        auto s = c->require_server_state();
+        auto name = s->data->describe_item(c->version(), fi->data);
+        l->log.info_f("Player {} picked up {:08X} ({})", client_id, item_id, name);
+        c->print_inventory();
+      }
     }
 
     for (size_t z = 0; z < 12; z++) {
@@ -2400,11 +2534,21 @@ static asio::awaitable<void> on_pick_up_item_generic(
       if ((!lc) || (!is_request && (lc == c))) {
         continue;
       }
+      if (auto_banked) { // AUTO-BANK: the item leaves the floor for everyone who could see it, the picker included
+        if (fi->visible_to_client(z)) {
+          send_destroy_floor_item_to_client(lc, item_id, floor);
+        }
+        continue;
+      }
       if (fi->visible_to_client(z)) {
         send_pick_up_item_to_client(lc, client_id, item_id, floor);
       } else {
         send_create_inventory_item_to_client(lc, client_id, fi->data);
       }
+    }
+
+    if (auto_banked) { // AUTO-BANK
+      send_auto_bank_text(c, s, fi->data);
     }
 
     if (!c->login->account->check_user_flag(Account::UserFlag::DISABLE_DROP_NOTIFICATION_BROADCAST) && (fi->flags & 0x1000)) {

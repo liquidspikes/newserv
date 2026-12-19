@@ -17,6 +17,7 @@
 #include "Loggers.hh"
 #include "ProxySession.hh"
 #include "ReceiveCommands.hh"
+#include "ReceiveSubcommands.hh"
 #include "Revision.hh"
 #include "SendCommands.hh"
 #include "Server.hh"
@@ -265,6 +266,21 @@ ChatCommandDefinition cc_announce_rares(
       a.c->login->account->save();
       bool enabled = a.c->login->account->check_user_flag(Account::UserFlag::DISABLE_DROP_NOTIFICATION_BROADCAST);
       send_text_message_fmt(a.c, "$C6Rare announcements\n{} for your\nitems", enabled ? "disabled" : "enabled");
+      co_return;
+    });
+
+ChatCommandDefinition cc_auto_bank(
+    {"$autobank"},
+    +[](const Args& a) -> asio::awaitable<void> {
+      a.check_is_proxy(false);
+      if (a.c->version() != Version::BB_V4) {
+        throw std::runtime_error("auto-bank is only\navailable on Blue Burst");
+      }
+      a.c->login->account->toggle_user_flag(Account::UserFlag::AUTO_BANK);
+      a.c->login->account->save();
+      bool enabled = a.c->login->account->check_user_flag(Account::UserFlag::AUTO_BANK);
+      send_text_message_fmt(a.c, "$C6Auto-bank {}\n$C7(at {}+ items -> own bank)",
+          enabled ? "enabled" : "disabled", auto_bank_settings.threshold);
       co_return;
     });
 
