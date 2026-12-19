@@ -78,6 +78,7 @@ struct Account {
   };
   enum class UserFlag : uint32_t {
     DISABLE_DROP_NOTIFICATION_BROADCAST = 0x00000001,
+    AUTO_BANK = 0x00000002, // The player's own auto-bank switch
   };
 
   // account_id is also the account's guild card number

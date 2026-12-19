@@ -9,6 +9,7 @@
 #include "ChatCommands.hh"
 #include "GameServer.hh"
 #include "ReceiveCommands.hh"
+#include "ReceiveSubcommands.hh"
 #include "ReplaySession.hh"
 #include "SendCommands.hh"
 #include "ServerState.hh"
@@ -330,6 +331,8 @@ uint32_t parse_account_user_flags(const std::string& user_flags_str) {
       // Nothing to do
     } else if (token_upper == "DISABLE_DROP_NOTIFICATION_BROADCAST") {
       ret |= static_cast<uint32_t>(Account::UserFlag::DISABLE_DROP_NOTIFICATION_BROADCAST);
+    } else if (token_upper == "AUTO_BANK") {
+      ret |= static_cast<uint32_t>(Account::UserFlag::AUTO_BANK);
     } else {
       throw std::runtime_error("invalid user flag name: " + token_upper);
     }
@@ -900,6 +903,69 @@ ShellCommand c_cc(
       co_await on_chat_command(c, args.args, false);
       co_return std::deque<std::string>{};
     });
+
+// BEGIN AUTO-BANK
+ShellCommand c_auto_bank(
+    "auto-bank", "auto-bank [KEY=VALUE ...]\n\
+    Show or change the auto-bank settings. Changes are in memory only; a\n\
+    restart returns the built-in defaults. Keys:\n\
+      enabled=on|off  threshold=N (1-30)  quests=on|off  bank=own|selected\n\
+      stack-joins=stay|bank  full-stack=normal|bank  meseta=stay|bank\n\
+      text=on|off\n\
+    Each player\'s own switch is the account user flag AUTO_BANK (00000002).",
+    +[](ShellCommand::Args& args) -> asio::awaitable<std::deque<std::string>> {
+      AutoBankSettings next = auto_bank_settings;
+      for (const auto& token : phosg::split(args.args, ' ')) {
+        if (token.empty()) {
+          continue;
+        }
+        size_t eq = token.find('=');
+        if (eq == std::string::npos) {
+          throw std::runtime_error("expected KEY=VALUE: " + token);
+        }
+        std::string key = token.substr(0, eq);
+        std::string value = token.substr(eq + 1);
+        auto pick = [&](const char* if_true, const char* if_false) -> bool {
+          if (value == if_true) {
+            return true;
+          }
+          if (value == if_false) {
+            return false;
+          }
+          throw std::runtime_error(std::format("{} must be {} or {}", key, if_true, if_false));
+        };
+        if (key == "enabled") {
+          next.enabled = pick("on", "off");
+        } else if (key == "threshold") {
+          next.threshold = std::stoul(value);
+          if (next.threshold < 1 || next.threshold > 30) {
+            throw std::runtime_error("threshold must be 1-30");
+          }
+        } else if (key == "quests") {
+          next.in_quests = pick("on", "off");
+        } else if (key == "bank") {
+          next.own_bank_only = pick("own", "selected");
+        } else if (key == "stack-joins") {
+          next.stack_joins_stay = pick("stay", "bank");
+        } else if (key == "full-stack") {
+          next.full_stack_to_bank = pick("bank", "normal");
+        } else if (key == "meseta") {
+          next.meseta_to_bank = pick("bank", "stay");
+        } else if (key == "text") {
+          next.text_line = pick("on", "off");
+        } else {
+          throw std::runtime_error("unknown key: " + key);
+        }
+      }
+      auto_bank_settings = next;
+      co_return std::deque<std::string>{
+          std::format("enabled={} threshold={} quests={} bank={}", next.enabled ? "on" : "off", next.threshold,
+              next.in_quests ? "on" : "off", next.own_bank_only ? "own" : "selected"),
+          std::format("stack-joins={} full-stack={} meseta={} text={}", next.stack_joins_stay ? "stay" : "bank",
+              next.full_stack_to_bank ? "bank" : "normal", next.meseta_to_bank ? "bank" : "stay",
+              next.text_line ? "on" : "off")};
+    });
+// END AUTO-BANK
 
 asio::awaitable<std::deque<std::string>> f_sc_ss(ShellCommand::Args& args) {
   std::string data = phosg::parse_data_string(args.args, nullptr, phosg::ParseDataFlags::ALLOW_FILES);

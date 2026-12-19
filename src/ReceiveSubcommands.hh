@@ -15,6 +15,22 @@ asio::awaitable<void> on_subcommand_multi(std::shared_ptr<Client> c, Channel::Me
 
 void send_item_notification_if_needed(std::shared_ptr<Client> c, const ItemData& item, bool is_from_rare_table);
 
+// BEGIN AUTO-BANK
+// Server-wide auto-bank settings. The shell command auto-bank changes them in memory; a restart returns these defaults.
+// Each player's own switch is Account::UserFlag::AUTO_BANK.
+struct AutoBankSettings {
+  bool enabled = true; // false = off for everyone
+  size_t threshold = 29; // Bank once the inventory already holds this many items (equipped ones count; a stack is one)
+  bool in_quests = true; // Also while a quest runs
+  bool own_bank_only = true; // Only the character's own bank; with another bank selected, items go to the inventory
+  bool stack_joins_stay = true; // An item that joins an existing inventory stack stays in the inventory
+  bool full_stack_to_bank = false; // false = an item whose inventory stack is full is left to the normal pick-up
+  bool meseta_to_bank = false;
+  bool text_line = true; // Tell the player in game when an item is banked
+};
+extern AutoBankSettings auto_bank_settings;
+// END AUTO-BANK
+
 G_SpecializableItemDropRequest_6xA2 normalize_drop_request(const void* data, size_t size);
 
 struct DropReconcileResult {

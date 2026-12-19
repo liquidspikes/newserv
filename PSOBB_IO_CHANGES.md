@@ -22,6 +22,12 @@ This document summarizes the server customizations maintained on top of upstream
 - Validates requested `$bank` slot indices (`<= 127`) and checks that the target character or bank file exists when selecting another character's bank.
 - Preserves and restores `bb_bank_character_index` if loading the target bank fails.
 
+### 4. Blue Burst Per-Player Auto-Bank ([`src/Account.hh`](src/Account.hh), [`src/Account.cc`](src/Account.cc), [`src/ReceiveSubcommands.hh`](src/ReceiveSubcommands.hh), [`src/ReceiveSubcommands.cc`](src/ReceiveSubcommands.cc), [`src/ShellCommands.cc`](src/ShellCommands.cc), [`src/ChatCommands.cc`](src/ChatCommands.cc))
+- **Origin:** Silus / SilusPSO (MIT)
+- Adds `Account::UserFlag::AUTO_BANK` (`0x00000002`, off by default per player) and server-wide `AutoBankSettings` (`threshold = 29`, `in_quests = true`, `own_bank_only = true`, `stack_joins_stay = true`, `full_stack_to_bank = false`, `meseta_to_bank = false`, `text_line = true`).
+- When enabled for a Blue Burst player whose inventory holds `29+` items, eligible floor pick-ups route directly to their character bank (`on_pick_up_item_generic`) instead of filling the 30th slot, removing the floor item for all visible clients and preserving rare-drop broadcasts.
+- Adds the runtime `auto-bank` shell command (`ShellCommands.cc`) and the in-game `$autobank` toggle command (`ChatCommands.cc`).
+
 ---
 
 ## Upstreamed Fork Changes (Historical Note)
