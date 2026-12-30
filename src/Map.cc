@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 
+#include <cmath>
 #include <phosg/Filesystem.hh>
 #include <phosg/Hash.hh>
 #include <phosg/Random.hh>
@@ -6535,6 +6536,144 @@ size_t MapState::EventIterator::num_entities_on_current_floor() const {
   return fc.super_map ? fc.super_map->version(this->version).events.size() : 0;
 }
 
+uint32_t MapState::scale_rare_rate(uint32_t base_rate, double multiplier) {
+  if (base_rate == 0 || multiplier <= 0.0 || !std::isfinite(multiplier)) {
+    return 0;
+  }
+  double scaled = static_cast<double>(base_rate) * multiplier;
+  if (scaled >= static_cast<double>(0xFFFFFFFFu)) {
+    return 0xFFFFFFFFu;
+  }
+  return static_cast<uint32_t>(std::llround(scaled));
+}
+
+uint32_t MapState::deterministic_bb_rare_roll(uint32_t map_seed, uint16_t enemy_index) {
+  uint32_t x = (map_seed ^ 0x52415245u) + (static_cast<uint32_t>(enemy_index) * 0x9E3779B9u);
+  x ^= x >> 16;
+  x *= 0x85EBCA6Bu;
+  x ^= x >> 13;
+  x *= 0xC2B2AE35u;
+  x ^= x >> 16;
+  return x;
+}
+
+std::vector<size_t> MapState::recompute_bb_rare_enemy_candidates(
+    std::vector<BBRareCandidate>& candidates,
+    uint32_t visited_floors_mask,
+    double party_multiplier) {
+  std::vector<size_t> next_indexes;
+
+  auto is_visited = [visited_floors_mask](uint8_t floor) {
+    return (floor < 32) && ((visited_floors_mask & (1u << floor)) != 0);
+  };
+
+  // Pass 1: preserve already-assigned rare enemies on visited/locked floors.
+  for (const auto& cand : candidates) {
+    if (cand.is_default_rare || !cand.currently_rare || !is_visited(cand.floor)) {
+      continue;
+    }
+    if (next_indexes.size() < 0x10) {
+      next_indexes.emplace_back(cand.enemy_index);
+    }
+  }
+
+  // Pass 2: deterministically recompute unvisited floors against the current multiplier.
+  for (auto& cand : candidates) {
+    if (cand.is_default_rare || is_visited(cand.floor) || !cand.has_roll) {
+      continue;
+    }
+    cand.currently_rare = false;
+    uint32_t effective_rate = cand.is_mericarand ? cand.base_rate : scale_rare_rate(cand.base_rate, party_multiplier);
+    if ((effective_rate > 0) && (next_indexes.size() < 0x10) && (cand.roll < effective_rate)) {
+      cand.currently_rare = true;
+      next_indexes.emplace_back(cand.enemy_index);
+    }
+  }
+
+  return next_indexes;
+}
+
+void MapState::mark_bb_floor_visited(uint8_t floor) {
+  if (floor > 0 && floor < 32) {
+    this->bb_visited_floors_mask |= (1u << floor);
+  }
+}
+
+bool MapState::is_bb_floor_visited(uint8_t floor) const {
+  return (floor < 32) && ((this->bb_visited_floors_mask & (1u << floor)) != 0);
+}
+
+bool MapState::recompute_bb_rare_enemies(double party_multiplier) {
+  if (!this->bb_dynamic_rare_scaling || !this->bb_rare_rates) {
+    return false;
+  }
+
+  // Lock any floor that already has an engaged, damaged, or otherwise interacted enemy.
+  for (const auto& ene_st : this->enemy_states) {
+    if (ene_st->game_flags != 0 || ene_st->total_damage != 0 || ene_st->server_flags != 0) {
+      this->mark_bb_floor_visited(ene_st->super_ene->floor);
+    }
+  }
+
+  std::vector<size_t> prev_indexes = this->bb_rare_enemy_indexes;
+  std::vector<BBRareCandidate> candidates;
+  std::vector<std::shared_ptr<EnemyState>> candidate_states;
+  candidates.reserve(this->enemy_states.size());
+  candidate_states.reserve(this->enemy_states.size());
+
+  for (const auto& ene_st : this->enemy_states) {
+    const auto& ene = ene_st->super_ene;
+    uint16_t relative_enemy_index = ene->version(Version::BB_V4).relative_enemy_index;
+    if (relative_enemy_index == 0xFFFF || ene->is_default_rare_bb) {
+      continue;
+    }
+    EnemyType type = ene->type;
+    if ((type == EnemyType::DARK_FALZ_3) && (this->difficulty == Difficulty::NORMAL)) {
+      type = EnemyType::DARK_FALZ_2;
+    }
+    uint8_t area = this->floor_config(ene->floor).super_map->area_for_floor(ene->floor);
+    auto rare_type = type_definition_for_enemy(type).rare_type(area, this->event);
+    if ((type != EnemyType::MERICARAND) && (rare_type == type)) {
+      continue;
+    }
+    uint16_t enemy_index = relative_enemy_index + this->floor_config(ene->floor).base_indexes_for_version(Version::BB_V4).base_enemy_index;
+    candidates.push_back(BBRareCandidate{
+        .enemy_index = enemy_index,
+        .floor = ene->floor,
+        .base_rate = this->bb_rare_rates->get(type),
+        .roll = ene_st->bb_rare_roll,
+        .is_mericarand = (type == EnemyType::MERICARAND),
+        .is_default_rare = false,
+        .has_roll = ene_st->has_bb_rare_roll,
+        .currently_rare = ene_st->is_rare(Version::BB_V4),
+    });
+    candidate_states.emplace_back(ene_st);
+  }
+
+  std::vector<size_t> next_indexes = recompute_bb_rare_enemy_candidates(
+      candidates, this->bb_visited_floors_mask, party_multiplier);
+
+  for (size_t z = 0; z < candidates.size(); z++) {
+    const auto& cand = candidates[z];
+    if (this->is_bb_floor_visited(cand.floor) || !cand.has_roll) {
+      continue;
+    }
+    auto& ene_st = candidate_states[z];
+    ene_st->clear_rare(Version::BB_V4);
+    ene_st->clear_mericarand_variant_flag(Version::BB_V4);
+    if (cand.currently_rare) {
+      ene_st->set_rare(Version::BB_V4);
+      if (cand.is_mericarand && (cand.enemy_index & 1)) {
+        ene_st->set_mericarand_variant_flag(Version::BB_V4);
+      }
+    }
+  }
+
+  this->bb_rare_rate_multiplier = party_multiplier;
+  this->bb_rare_enemy_indexes = std::move(next_indexes);
+  return this->bb_rare_enemy_indexes != prev_indexes;
+}
+
 MapState::MapState(
     uint64_t lobby_or_session_id,
     Difficulty difficulty,
@@ -6542,12 +6681,16 @@ MapState::MapState(
     uint32_t random_seed,
     std::shared_ptr<const RareEnemyRates> bb_rare_rates,
     std::shared_ptr<RandomGenerator> rand_crypt,
-    std::vector<std::shared_ptr<const SuperMap>> floor_map_defs)
+    std::vector<std::shared_ptr<const SuperMap>> floor_map_defs,
+    bool bb_dynamic_rare_scaling,
+    double bb_rare_rate_multiplier)
     : log(std::format("[MapState(free):{:08X}] ", lobby_or_session_id), lobby_log.min_level),
       difficulty(difficulty),
       event(event),
       random_seed(random_seed),
-      bb_rare_rates(bb_rare_rates) {
+      bb_rare_rates(bb_rare_rates),
+      bb_rare_rate_multiplier(bb_rare_rate_multiplier),
+      bb_dynamic_rare_scaling(bb_dynamic_rare_scaling) {
 
   if (floor_map_defs.empty()) {
     throw std::runtime_error("cannot construct a MapState with no floor maps");
@@ -6597,13 +6740,17 @@ MapState::MapState(
     uint32_t random_seed,
     std::shared_ptr<const RareEnemyRates> bb_rare_rates,
     std::shared_ptr<RandomGenerator> rand_crypt,
-    std::shared_ptr<const SuperMap> quest_map_def)
+    std::shared_ptr<const SuperMap> quest_map_def,
+    bool bb_dynamic_rare_scaling,
+    double bb_rare_rate_multiplier)
     : log(std::format("[MapState(quest):{:08X}] ", lobby_or_session_id), lobby_log.min_level),
       floor_to_area(quest_map_def->floor_to_area),
       difficulty(difficulty),
       event(event),
       random_seed(random_seed),
-      bb_rare_rates(bb_rare_rates) {
+      bb_rare_rates(bb_rare_rates),
+      bb_rare_rate_multiplier(bb_rare_rate_multiplier),
+      bb_dynamic_rare_scaling(bb_dynamic_rare_scaling) {
   FloorConfig& fc = this->floor_config_entries.emplace_back();
   fc.super_map = quest_map_def;
   this->index_super_map(fc, rand_crypt);
@@ -6626,6 +6773,7 @@ void MapState::reset() {
     ev_st->reset();
   }
   this->boss_kills_counted.clear();
+  this->bb_visited_floors_mask = 0;
 }
 
 void MapState::index_super_map(const FloorConfig& fc, std::shared_ptr<RandomGenerator> rand_crypt) {
@@ -6719,6 +6867,20 @@ void MapState::index_super_map(const FloorConfig& fc, std::shared_ptr<RandomGene
             }
           }
 
+        } else if (this->bb_dynamic_rare_scaling) {
+          uint32_t roll = deterministic_bb_rare_roll(this->random_seed, enemy_index);
+          ene_st->bb_rare_roll = roll;
+          ene_st->has_bb_rare_roll = true;
+          uint32_t effective_rate = (type == EnemyType::MERICARAND)
+              ? bb_rare_rate
+              : scale_rare_rate(bb_rare_rate, this->bb_rare_rate_multiplier);
+          if ((effective_rate > 0) && (this->bb_rare_enemy_indexes.size() < 0x10) && (roll < effective_rate)) {
+            this->bb_rare_enemy_indexes.emplace_back(enemy_index);
+            ene_st->set_rare(v);
+            if ((type == EnemyType::MERICARAND) && (enemy_index & 1)) {
+              ene_st->set_mericarand_variant_flag(v);
+            }
+          }
         } else if ((bb_rare_rate > 0) && (this->bb_rare_enemy_indexes.size() < 0x10) && (rand_crypt->next() < bb_rare_rate)) {
           this->bb_rare_enemy_indexes.emplace_back(enemy_index);
           ene_st->set_rare(v);

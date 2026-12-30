@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include <cmath>
 #include <filesystem>
 #include <memory>
 #include <phosg/Filesystem.hh>
@@ -1099,6 +1100,26 @@ void DataIndex::load_config_early() {
     this->rare_enemy_rates_challenge = std::make_shared<MapState::RareEnemyRates>(this->config_json->at("RareEnemyRates-Challenge"));
   } catch (const std::out_of_range&) {
     this->rare_enemy_rates_challenge = MapState::DEFAULT_RARE_ENEMIES;
+  }
+
+  this->bb_rare_enemy_party_multipliers = {1.0, 1.0, 1.0, 1.0};
+  this->bb_rare_enemy_party_multipliers_enabled = false;
+  try {
+    const auto& mult_list = this->config_json->get_list("BBRareEnemyPartyMultipliers");
+    if (mult_list.size() != 4) {
+      throw std::runtime_error("BBRareEnemyPartyMultipliers must contain exactly 4 numeric entries");
+    }
+    for (size_t z = 0; z < 4; z++) {
+      double value = mult_list[z]->as_float();
+      if (!std::isfinite(value) || value < 0.0) {
+        throw std::runtime_error("BBRareEnemyPartyMultipliers entries must be finite numbers >= 0");
+      }
+      this->bb_rare_enemy_party_multipliers[z] = value;
+      if (value != 1.0) {
+        this->bb_rare_enemy_party_multipliers_enabled = true;
+      }
+    }
+  } catch (const std::out_of_range&) {
   }
 
   this->min_levels_v1_v2[0] = DEFAULT_MIN_LEVELS_V123;

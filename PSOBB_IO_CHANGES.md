@@ -28,6 +28,11 @@ This document summarizes the server customizations maintained on top of upstream
 - When enabled for a Blue Burst player whose inventory holds `29+` items, eligible floor pick-ups route directly to their character bank (`on_pick_up_item_generic`) instead of filling the 30th slot, removing the floor item for all visible clients and preserving rare-drop broadcasts.
 - Adds the runtime `auto-bank` shell command (`ShellCommands.cc`) and the in-game `$autobank` toggle command (`ChatCommands.cc`).
 
+### 5. Dynamic Party-Size Blue Burst Rare Enemy Scaling ([`src/DataIndex.hh`](src/DataIndex.hh), [`src/DataIndex.cc`](src/DataIndex.cc), [`src/Map.hh`](src/Map.hh), [`src/Map.cc`](src/Map.cc), [`src/Lobby.hh`](src/Lobby.hh), [`src/Lobby.cc`](src/Lobby.cc), [`src/ReceiveSubcommands.cc`](src/ReceiveSubcommands.cc), [`src/StaticTests.cc`](src/StaticTests.cc), [`system/config.example.json`](system/config.example.json))
+- Adds optional `BBRareEnemyPartyMultipliers` (4 finite numbers `>= 0` for 1–4 players, defaulting to `[1.0, 1.0, 1.0, 1.0]` / legacy behavior when omitted) for non-Mericarand BB rare enemy rates in `GameMode::NORMAL`.
+- Dynamically recomputes unvisited floors when players join or leave (`Lobby::update_bb_rare_enemies_for_party_size`) and re-sends `0xDE` (`S_RareMonsterList_BB_DE`) to loaded BB clients in the game.
+- Locks visited floors (`bb_visited_floors_mask`, plus any floor containing an engaged/damaged/flagged enemy) so active spawns never mutate mid-fight, and uses deterministic per-enemy rolls (`deterministic_bb_rare_roll`) so repeated join/leave cannot re-roll RNG.
+
 ---
 
 ## Upstreamed Fork Changes (Historical Note)

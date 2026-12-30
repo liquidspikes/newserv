@@ -226,6 +226,7 @@ struct Lobby : public std::enable_shared_from_this<Lobby> {
   }
 
   void reassign_leader_on_client_departure(size_t leaving_client_id);
+  void update_bb_rare_enemies_for_party_size();
   size_t count_clients() const;
   bool any_v1_clients_present() const;
   bool any_client_loading() const;

@@ -1748,6 +1748,12 @@ static void on_change_floor_6x1F(std::shared_ptr<Client> c, SubcommandMessage& m
     if (cmd.floor >= 0 && c->floor != static_cast<uint32_t>(cmd.floor)) {
       c->floor = cmd.floor;
     }
+    if (cmd.floor > 0) {
+      auto l = c->lobby.lock();
+      if (l && l->is_game() && l->map_state) {
+        l->map_state->mark_bb_floor_visited(static_cast<uint8_t>(cmd.floor));
+      }
+    }
   }
   forward_subcommand(c, msg);
 }
@@ -1756,6 +1762,12 @@ static void on_change_floor_6x21(std::shared_ptr<Client> c, SubcommandMessage& m
   const auto& cmd = msg.check_size_t<G_InterLevelWarp_6x21>();
   if (cmd.floor >= 0 && c->floor != static_cast<uint32_t>(cmd.floor)) {
     c->floor = cmd.floor;
+  }
+  if (cmd.floor > 0) {
+    auto l = c->lobby.lock();
+    if (l && l->is_game() && l->map_state) {
+      l->map_state->mark_bb_floor_visited(static_cast<uint8_t>(cmd.floor));
+    }
   }
   forward_subcommand(c, msg);
 }
