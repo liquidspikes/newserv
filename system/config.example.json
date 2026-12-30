@@ -1334,6 +1334,12 @@
   // "RareEnemyRates-Ultimate": {...},
   // "RareEnemyRates-Challenge": {...},
 
+  // Optional Blue Burst party-size multipliers for non-Mericarand rare enemy rates in Normal-mode games (indexed for
+  // 1, 2, 3, and 4 players). Unvisited floors are recomputed dynamically as players join or leave using deterministic
+  // per-enemy rolls so join/leave cannot re-roll RNG, and already-visited floors are locked so visible spawns never
+  // mutate mid-run. Omit or leave all 1.0 to keep legacy fixed rates.
+  // "BBRareEnemyPartyMultipliers": [1.0, 1.5, 2.0, 3.0],
+
   // You can override the minimum character levels required to make games in each episode and difficulty level here.
   "V1V2MinimumLevels": {
     "Episode1": [1, 20, 40, 80],

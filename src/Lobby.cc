@@ -269,22 +269,51 @@ uint8_t Lobby::client_extension_flags() const {
 
 void Lobby::load_maps() {
   auto rare_rates = this->rare_enemy_rates ? this->rare_enemy_rates : MapState::DEFAULT_RARE_ENEMIES;
+  auto s = this->require_server_state();
+  bool dynamic_scaling = !this->is_ep3() && (this->mode == GameMode::NORMAL) && s->data->bb_rare_enemy_party_multipliers_enabled;
+  double party_mult = dynamic_scaling
+      ? s->data->bb_rare_enemy_party_multiplier(std::max<size_t>(1, this->count_clients()))
+      : 1.0;
 
   if (this->quest) {
     this->log.info_f("Loading quest supermap");
     auto supermap = this->quest->get_supermap(this->random_seed);
     this->map_state = std::make_shared<MapState>(
-        this->lobby_id, this->difficulty, this->event, this->random_seed, this->rare_enemy_rates, this->rand_crypt, supermap);
+        this->lobby_id, this->difficulty, this->event, this->random_seed, rare_rates, this->rand_crypt, supermap, dynamic_scaling, party_mult);
   } else {
     this->log.info_f("Loading free play supermaps");
-    auto s = this->require_server_state();
     auto supermaps = s->data->supermaps_for_variations(this->episode, this->mode, this->difficulty, this->variations);
     this->map_state = std::make_shared<MapState>(
-        this->lobby_id, this->difficulty, this->event, this->random_seed, this->rare_enemy_rates, this->rand_crypt, supermaps);
+        this->lobby_id, this->difficulty, this->event, this->random_seed, rare_rates, this->rand_crypt, supermaps, dynamic_scaling, party_mult);
   }
 
   if (this->check_flag(Lobby::Flag::DEBUG)) {
     this->map_state->print(stderr);
+  }
+}
+
+void Lobby::update_bb_rare_enemies_for_party_size() {
+  if (!this->is_game() || this->is_ep3() || (this->mode != GameMode::NORMAL) || !this->map_state || !this->map_state->bb_dynamic_rare_scaling) {
+    return;
+  }
+  size_t count = this->count_clients();
+  if (count == 0) {
+    return;
+  }
+  for (const auto& lc : this->clients) {
+    if (lc && lc->floor > 0) {
+      this->map_state->mark_bb_floor_visited(static_cast<uint8_t>(lc->floor));
+    }
+  }
+  double mult = this->require_server_state()->data->bb_rare_enemy_party_multiplier(count);
+  if (this->map_state->recompute_bb_rare_enemies(mult)) {
+    this->log.info_f("Updated BB rare enemy list for party size {} (mult={:.2f}, count={})",
+        count, mult, this->map_state->bb_rare_enemy_indexes.size());
+    for (const auto& lc : this->clients) {
+      if (lc && (lc->version() == Version::BB_V4) && !lc->check_flag(Client::Flag::LOADING)) {
+        send_rare_enemy_index_list(lc, this->map_state->bb_rare_enemy_indexes);
+      }
+    }
   }
 }
 
@@ -482,6 +511,10 @@ void Lobby::add_client(std::shared_ptr<Client> c, ssize_t required_client_id) {
     this->log.info_f("Idle timeout cancelled");
   }
 
+  if (this->is_game()) {
+    this->update_bb_rare_enemies_for_party_size();
+  }
+
   send_http_event_notif(this->require_server_state(), HTTPEventType::PLAYER_JOIN_LOBBY, [&]() {
     return std::make_shared<phosg::JSON>(phosg::JSON::dict(
         {{"LobbyID", this->lobby_id}, {"ClientID", c->id}, {"LobbyClientID", c->lobby_client_id}}));
@@ -534,6 +567,9 @@ void Lobby::remove_client(std::shared_ptr<Client> c) {
   if (remaining_clients_mask) {
     for (auto& m : this->floor_item_managers) {
       m.clear_inaccessible(remaining_clients_mask);
+    }
+    if (this->is_game()) {
+      this->update_bb_rare_enemies_for_party_size();
     }
   } else {
     for (auto& m : this->floor_item_managers) {

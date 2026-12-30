@@ -783,6 +783,8 @@ public:
     uint16_t mericarand_variant_flags = 0;
     uint16_t set_flags = 0; // Only used if super_ene->child_index == 0
     uint16_t server_flags = 0;
+    uint32_t bb_rare_roll = 0;
+    bool has_bb_rare_roll = false;
 
     inline void reset() {
       this->game_flags = 0;
@@ -798,8 +800,14 @@ public:
     inline void set_rare(Version version) {
       this->rare_flags |= (1 << static_cast<size_t>(version));
     }
+    inline void clear_rare(Version version) {
+      this->rare_flags &= ~(1 << static_cast<size_t>(version));
+    }
     inline void set_mericarand_variant_flag(Version version) {
       this->mericarand_variant_flags |= (1 << static_cast<size_t>(version));
+    }
+    inline void clear_mericarand_variant_flag(Version version) {
+      this->mericarand_variant_flags &= ~(1 << static_cast<size_t>(version));
     }
     inline EnemyType type(Version version, uint8_t area, Difficulty difficulty, uint8_t event) const {
       if (this->super_ene->type == EnemyType::MERICARAND) {
@@ -970,6 +978,9 @@ public:
   uint8_t event = 0;
   uint32_t random_seed = 0;
   std::shared_ptr<const RareEnemyRates> bb_rare_rates;
+  uint32_t bb_visited_floors_mask = 0;
+  double bb_rare_rate_multiplier = 1.0;
+  bool bb_dynamic_rare_scaling = false;
   std::vector<std::shared_ptr<ObjectState>> object_states;
   std::vector<std::shared_ptr<EnemyState>> enemy_states;
   std::vector<std::shared_ptr<EnemyState>> enemy_set_states;
@@ -982,6 +993,28 @@ public:
   size_t dynamic_obj_base_k_id = 0;
   std::array<size_t, NUM_VERSIONS> dynamic_obj_base_index_for_version = {};
 
+  struct BBRareCandidate {
+    uint16_t enemy_index = 0;
+    uint8_t floor = 0;
+    uint32_t base_rate = 0;
+    uint32_t roll = 0;
+    bool is_mericarand = false;
+    bool is_default_rare = false;
+    bool has_roll = false;
+    bool currently_rare = false;
+  };
+
+  static uint32_t scale_rare_rate(uint32_t base_rate, double multiplier);
+  static uint32_t deterministic_bb_rare_roll(uint32_t map_seed, uint16_t enemy_index);
+  static std::vector<size_t> recompute_bb_rare_enemy_candidates(
+      std::vector<BBRareCandidate>& candidates,
+      uint32_t visited_floors_mask,
+      double party_multiplier);
+
+  void mark_bb_floor_visited(uint8_t floor);
+  bool is_bb_floor_visited(uint8_t floor) const;
+  bool recompute_bb_rare_enemies(double party_multiplier);
+
   // Constructor for free play
   MapState(
       uint64_t lobby_or_session_id,
@@ -990,7 +1023,9 @@ public:
       uint32_t random_seed, // For client-matched rare enemies (non-BB)
       std::shared_ptr<const RareEnemyRates> bb_rare_rates,
       std::shared_ptr<RandomGenerator> rand_crypt,
-      std::vector<std::shared_ptr<const SuperMap>> floor_map_defs);
+      std::vector<std::shared_ptr<const SuperMap>> floor_map_defs,
+      bool bb_dynamic_rare_scaling = false,
+      double bb_rare_rate_multiplier = 1.0);
   // Constructor for quests
   MapState(
       uint64_t lobby_or_session_id,
@@ -999,7 +1034,9 @@ public:
       uint32_t random_seed, // For client-matched rare enemies (non-BB)
       std::shared_ptr<const RareEnemyRates> bb_rare_rates,
       std::shared_ptr<RandomGenerator> rand_crypt,
-      std::shared_ptr<const SuperMap> quest_map_def);
+      std::shared_ptr<const SuperMap> quest_map_def,
+      bool bb_dynamic_rare_scaling = false,
+      double bb_rare_rate_multiplier = 1.0);
   // Constructor for empty maps (used in challenge mode before a quest starts)
   MapState();
 

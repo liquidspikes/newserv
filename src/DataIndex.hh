@@ -234,6 +234,8 @@ struct DataIndex {
   std::shared_ptr<const SetDataTableBase> bb_solo_set_data_table_ep1_ult;
   std::array<std::shared_ptr<const MapState::RareEnemyRates>, 4> rare_enemy_rates_by_difficulty;
   std::shared_ptr<const MapState::RareEnemyRates> rare_enemy_rates_challenge;
+  std::array<double, 4> bb_rare_enemy_party_multipliers = {1.0, 1.0, 1.0, 1.0};
+  bool bb_rare_enemy_party_multipliers_enabled = false;
   std::array<std::array<size_t, 4>, 3> min_levels_v1_v2; // Indexed as [episode][difficulty]
   std::array<std::array<size_t, 4>, 3> min_levels_v3; // Indexed as [episode][difficulty]
   std::array<std::array<size_t, 4>, 3> min_levels_v4; // Indexed as [episode][difficulty]
@@ -329,6 +331,10 @@ struct DataIndex {
   }
   inline std::shared_ptr<const MapState::RareEnemyRates> rare_enemy_rates(Difficulty difficulty) const {
     return this->rare_enemy_rates_by_difficulty.at(static_cast<size_t>(difficulty));
+  }
+  inline double bb_rare_enemy_party_multiplier(size_t party_size) const {
+    size_t idx = (party_size <= 1) ? 0 : (party_size >= 4 ? 3 : party_size - 1);
+    return this->bb_rare_enemy_party_multipliers[idx];
   }
 
   std::shared_ptr<const LevelTable> level_table(Version version) const;
